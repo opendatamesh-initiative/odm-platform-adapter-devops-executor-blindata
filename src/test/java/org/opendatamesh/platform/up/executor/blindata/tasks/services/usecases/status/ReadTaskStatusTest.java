@@ -11,6 +11,7 @@ import org.opendatamesh.platform.up.executor.blindata.tasks.model.ContractRule;
 import org.opendatamesh.platform.up.executor.blindata.tasks.model.ContractRuleKind;
 import org.opendatamesh.platform.up.executor.blindata.tasks.model.EnvironmentProfile;
 import org.opendatamesh.platform.up.executor.blindata.tasks.model.Platform;
+import org.opendatamesh.platform.up.executor.blindata.tasks.model.ProviderRunId;
 import org.opendatamesh.platform.up.executor.blindata.tasks.model.RunStatus;
 import org.opendatamesh.platform.up.executor.blindata.tasks.model.VerificationContext;
 import org.opendatamesh.platform.up.executor.blindata.tasks.model.VerificationReport;
@@ -25,7 +26,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-/** BDMD-5755 decisions 6 and 7: status, verdict and the results post, with fake ports. */
+/** BDMD-5755 decisions 6 and 7, BDMD-5836: status, verdict and the results post by run id, with fake ports. */
 class ReadTaskStatusTest {
 
     private static final EnvironmentProfile DEV = new EnvironmentProfile("dev", "http://agent", "t", "{name}",
@@ -33,60 +34,124 @@ class ReadTaskStatusTest {
     private static final VerificationContext CONTEXT =
             new VerificationContext(Fixtures.ORDERS_FQN, "1.2.0", "v1.2.0", "dev", "deploy-dev", "verify-contract");
 
-    private final List<VerificationReport> published = new ArrayList<>();
+    private static final VerificationContext NO_NAMES =
+            new VerificationContext(Fixtures.ORDERS_FQN, "1.2.0", "v1.2.0", "dev", null, null);
+    private static final List<AgentCheckResult> PASS = List.of(new AgentCheckResult("a", 1.0, 1.0, 100, null));
+
+    private final List<ProviderRunId> searchedRunIds = new ArrayList<>();
+    private final List<ProviderRunId> postedByRunId = new ArrayList<>();
+    private final List<VerificationReport> postedByTaskName = new ArrayList<>();
     private RunStatus presented;
+
+    /** How the fake DevOps answers: whether it runs a task of the product under the run id, and the post outcome. */
+    private boolean devOpsRunsTheTask = true;
+    private boolean searchFails;
+    private Optional<String> runIdRefusal = Optional.empty();
+    private boolean postFails;
 
     /** Scenario: a running job is RUNNING and nothing is posted. */
     @Test
     void whenTheJobIsRunningThenRunningAndNoPost() {
-        status("dev:7", Optional.of(run(AgentRunStatus.RUNNING, CONTEXT, List.of())), false);
+        status("dev:7", Optional.of(run(AgentRunStatus.RUNNING, CONTEXT, List.of())));
 
         assertEquals(RunStatus.RUNNING, presented);
-        assertTrue(published.isEmpty());
+        assertTrue(searchedRunIds.isEmpty());
+        assertTrue(postedByRunId.isEmpty());
+        assertTrue(postedByTaskName.isEmpty());
     }
 
     /**
-     * Scenario: an ended job with a failed blocking rule is FAILED and the report is posted first
+     * Scenario: an ended job with a failed blocking rule is FAILED and the report is posted first, by run id
      *   Given the agent job ended SUCCESS with score 0 on blocking rule "a"
-     *   Then the report is posted to DevOps and the status is FAILED
+     *   And DevOps runs a task of the data product under run id "dev:7"
+     *   Then the report is posted to DevOps for run "dev:7" and the status is FAILED
      */
     @Test
-    void whenTheJobEndedWithAFailedBlockingRuleThenTheReportIsPostedAndFailed() {
-        status("dev:7", Optional.of(run(AgentRunStatus.SUCCESS, CONTEXT, List.of(new AgentCheckResult("a", 1.0, 1.0, 0, null)))), false);
+    void whenTheJobEndedWithAFailedBlockingRuleThenTheReportIsPostedByRunIdAndFailed() {
+        status("dev:7", Optional.of(run(AgentRunStatus.SUCCESS, CONTEXT, List.of(new AgentCheckResult("a", 1.0, 1.0, 0, null)))));
 
         assertEquals(RunStatus.FAILED, presented);
-        assertEquals(1, published.size());
-        assertEquals(RunStatus.FAILED, published.get(0).verdict());
+        assertEquals(List.of("dev:7"), postedByRunId.stream().map(ProviderRunId::value).toList());
+        assertTrue(postedByTaskName.isEmpty());
+    }
+
+    /** Scenario (BDMD-5836): without activity and task names the report is still posted, by run id. */
+    @Test
+    void whenTheTaskParamsHaveNoNamesThenTheReportIsPostedByRunId() {
+        status("dev:7", Optional.of(run(AgentRunStatus.SUCCESS, NO_NAMES, PASS)));
+
+        assertEquals(RunStatus.SUCCEEDED, presented);
+        assertEquals(1, postedByRunId.size());
+    }
+
+    /**
+     * Scenario (BDMD-5836): DevOps runs no task of the data product under the run id → never posted by run id
+     *   Given another executor's task of another data product may run under run id "dev:7"
+     *   And the task params name activity "deploy-dev" and task "verify-contract"
+     *   Then nothing is posted by run id, and the report goes to the named task
+     */
+    @Test
+    void whenDevOpsRunsNoTaskOfTheProductUnderTheRunIdThenTheReportGoesToTheNamedTask() {
+        devOpsRunsTheTask = false;
+        status("dev:7", Optional.of(run(AgentRunStatus.SUCCESS, CONTEXT, PASS)));
+
+        assertEquals(RunStatus.SUCCEEDED, presented);
+        assertTrue(postedByRunId.isEmpty());
+        assertEquals(1, postedByTaskName.size());
+        assertEquals("verify-contract", postedByTaskName.get(0).context().taskName());
+    }
+
+    /** Scenario (BDMD-5836): no task of the product under the run id and no names → the report stays in the logs. */
+    @Test
+    void whenDevOpsRunsNoTaskOfTheProductAndNoNamesThenNothingIsPosted() {
+        devOpsRunsTheTask = false;
+        status("dev:7", Optional.of(run(AgentRunStatus.SUCCESS, NO_NAMES, PASS)));
+
+        assertEquals(RunStatus.SUCCEEDED, presented);
+        assertTrue(postedByRunId.isEmpty());
+        assertTrue(postedByTaskName.isEmpty());
+    }
+
+    /** Scenario (BDMD-5836): DevOps refuses the run id (older than 2.0.1, or ambiguous) → the report goes by name. */
+    @Test
+    void whenDevOpsRefusesTheRunIdThenTheReportGoesToTheNamedTask() {
+        runIdRefusal = Optional.of("HTTP 400: Data product FQN is required");
+        status("dev:7", Optional.of(run(AgentRunStatus.SUCCESS, CONTEXT, PASS)));
+
+        assertEquals(RunStatus.SUCCEEDED, presented);
+        assertEquals(1, postedByTaskName.size());
+    }
+
+    /** Scenario (BDMD-5836): the DevOps activity search fails → no post by run id, but the names still work. */
+    @Test
+    void whenTheActivitySearchFailsThenTheReportGoesToTheNamedTask() {
+        searchFails = true;
+        status("dev:7", Optional.of(run(AgentRunStatus.SUCCESS, CONTEXT, PASS)));
+
+        assertEquals(RunStatus.SUCCEEDED, presented);
+        assertTrue(postedByRunId.isEmpty());
+        assertEquals(1, postedByTaskName.size());
     }
 
     /** Scenario: a failing results post does not change the verdict. */
     @Test
     void whenTheResultsPostFailsThenTheVerdictIsStillAnswered() {
-        status("dev:7", Optional.of(run(AgentRunStatus.SUCCESS, CONTEXT, List.of(new AgentCheckResult("a", 1.0, 1.0, 100, null)))), true);
+        postFails = true;
+        status("dev:7", Optional.of(run(AgentRunStatus.SUCCESS, CONTEXT, PASS)));
 
         assertEquals(RunStatus.SUCCEEDED, presented);
-    }
-
-    /** Scenario: without activity and task names the report is not posted. */
-    @Test
-    void whenTheJobHasNoActivityNameThenTheReportIsNotPosted() {
-        VerificationContext noNames = new VerificationContext(Fixtures.ORDERS_FQN, "1.2.0", "v1.2.0", "dev", null, null);
-        status("dev:7", Optional.of(run(AgentRunStatus.SUCCESS, noNames, List.of(new AgentCheckResult("a", 1.0, 1.0, 100, null)))), false);
-
-        assertEquals(RunStatus.SUCCEEDED, presented);
-        assertTrue(published.isEmpty());
     }
 
     /** Scenario: malformed id or unknown environment → 400; unknown job or foreign job → 404. */
     @Test
     void whenTheRunCannotBeFoundThenTheErrorFollowsTheContract() {
-        assertThrows(BadRequestException.class, () -> status("7", Optional.empty(), false));
-        assertThrows(BadRequestException.class, () -> status("prod:7", Optional.empty(), false));
-        assertThrows(NotFoundException.class, () -> status("dev:7", Optional.empty(), false));
-        assertThrows(NotFoundException.class, () -> status("dev:7", Optional.of(run(AgentRunStatus.SUCCESS, null, List.of())), false));
+        assertThrows(BadRequestException.class, () -> status("7", Optional.empty()));
+        assertThrows(BadRequestException.class, () -> status("prod:7", Optional.empty()));
+        assertThrows(NotFoundException.class, () -> status("dev:7", Optional.empty()));
+        assertThrows(NotFoundException.class, () -> status("dev:7", Optional.of(run(AgentRunStatus.SUCCESS, null, List.of()))));
     }
 
-    private void status(String runId, Optional<AgentRun> run, boolean postFails) {
+    private void status(String runId, Optional<AgentRun> run) {
         new ReadTaskStatus(new ReadTaskStatusCommand(runId), (id, status) -> presented = status,
                 environment -> "dev".equals(environment) ? Optional.of(DEV) : Optional.empty(),
                 (profile, sequenceId) -> run,
@@ -97,11 +162,28 @@ class ReadTaskStatusTest {
                     }
 
                     @Override
-                    public void publish(VerificationReport report) {
+                    public boolean hasRunningTask(ProviderRunId id, String dataProductFqn) {
+                        searchedRunIds.add(id);
+                        if (searchFails) {
+                            throw new IllegalStateException("DevOps search down");
+                        }
+                        return devOpsRunsTheTask;
+                    }
+
+                    @Override
+                    public Optional<String> publishByRunId(ProviderRunId id, VerificationReport report) {
                         if (postFails) {
                             throw new IllegalStateException("DevOps down");
                         }
-                        published.add(report);
+                        if (runIdRefusal.isEmpty()) {
+                            postedByRunId.add(id);
+                        }
+                        return runIdRefusal;
+                    }
+
+                    @Override
+                    public void publishByTaskName(VerificationReport report) {
+                        postedByTaskName.add(report);
                     }
                 }).execute();
     }

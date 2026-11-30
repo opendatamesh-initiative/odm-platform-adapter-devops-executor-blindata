@@ -36,8 +36,6 @@ lifecycleInfo:
         params:
           dataProductFqn: urn:dpds:acme:dataproducts:orders:1
           environment: dev
-          activityName: deploy-dev
-          taskName: verify-contract
   deploy-prod:
     - name: provisioning
       service: { $href: gitlab }
@@ -48,8 +46,6 @@ lifecycleInfo:
         params:
           dataProductFqn: urn:dpds:acme:dataproducts:orders:1
           environment: prod
-          activityName: deploy-prod
-          taskName: verify-contract
 ```
 
 | Parameter | Required | Meaning |
@@ -57,7 +53,11 @@ lifecycleInfo:
 | `dataProductFqn` | yes | The data product. The version comes from the release tag DevOps sends in `executorParameters.ref.name`. |
 | `environment` | yes | Key of the executor's environment profile. |
 | `dataProductVersion` | no | Version number, when it must win over the tag. |
-| `activityName`, `taskName` | no | Needed to post the report to this task's results. Without them the report is in the logs only. |
+| `activityName`, `taskName` | no | Only for the [fallback](fallback.md), where the provisioning task runs the check. Under DevOps the report finds its task without them. |
+
+The report reaches the task's Results tab by itself: the executor asks DevOps which task of the data product runs under this run id, and posts the report to it. This needs DevOps 2.0.1 or later; with an older DevOps, set `activityName` and `taskName` so the report can be posted by name.
+
+Give each environment a name that is unique across all the executors registered in one DevOps. Two executors with an environment of the same name, each with its own agent, can hand out the same run id. The executor never posts a report to another data product's task, but when both run the same data product at once, DevOps cannot tell their tasks apart and the report is not posted by run id.
 
 DevOps requires a repository in the task's executor parameters (`dataProductRepo.providerType`); the executor ignores it.
 

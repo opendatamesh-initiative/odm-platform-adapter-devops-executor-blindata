@@ -13,6 +13,19 @@ public final class ExecutorApi {
     }
 
     public static Response start(String environment, String tag) {
+        ObjectNode body = startBody(environment, tag);
+        ObjectNode parameters = (ObjectNode) body.get("pipelineParameters");
+        parameters.put("activityName", "deploy-" + environment);
+        parameters.put("taskName", "verify-contract");
+        return post("start", body);
+    }
+
+    /** A start whose task params carry neither activityName nor taskName. */
+    public static Response startWithoutNames(String environment, String tag) {
+        return post("start", startBody(environment, tag));
+    }
+
+    private static ObjectNode startBody(String environment, String tag) {
         ObjectNode body = Fixtures.JSON.createObjectNode();
         ObjectNode executorParameters = body.putObject("executorParameters");
         executorParameters.putObject("dataProductRepo").put("providerType", "GITLAB").put("externalIdentifier", "group/orders");
@@ -22,9 +35,7 @@ public final class ExecutorApi {
         if (environment != null) {
             parameters.put("environment", environment);
         }
-        parameters.put("activityName", "deploy-" + environment);
-        parameters.put("taskName", "verify-contract");
-        return post("start", body);
+        return body;
     }
 
     public static Response run(String verb, String providerRunId) {

@@ -10,17 +10,20 @@ import org.opendatamesh.platform.up.executor.blindata.testsupport.Fixtures;
 import org.opendatamesh.platform.up.executor.blindata.testsupport.RemoteStub;
 import org.opendatamesh.platform.up.executor.blindata.testsupport.RemoteStubResource;
 
+import java.util.List;
 import java.util.Map;
 
 import static org.hamcrest.Matchers.equalTo;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 @QuarkusTest
 @QuarkusTestResource(RemoteStubResource.class)
 class ReadTaskStatusIT {
 
-    private static final String RESULTS = "/api/v2/pp/devops/activities/tasks/results";
+    private static final String ACTIVITIES = "/api/v2/pp/devops/activities";
+    private static final String RESULTS = ACTIVITIES + "/tasks/results";
     private static final Map<String, Integer> ALL_PASS = Map.of(
             "sales - orders - orders_not_empty", 100, "sales - orders - orders_latest_partition", 100,
             "sales - orders - order_id_not_null", 100, "sales - orders - order_id_unique", 100,
@@ -45,18 +48,79 @@ class ReadTaskStatusIT {
         assertTrue(stub.requests("POST", RESULTS).isEmpty());
     }
 
-    /** Scenario: every rule passes → SUCCEEDED, and the report is posted to the task's results. */
+    /**
+     * Scenario (BDMD-5836): every rule passes → SUCCEEDED, and the report is posted to the task's results by run id
+     *   Given DevOps runs a task of the orders data product under run id "dev:42"
+     *   Then the post carries providerRunId "dev:42" and no other address
+     */
     @Test
-    void whenAllRulesPassThenSucceededAndTheReportIsPosted() {
+    void whenAllRulesPassThenSucceededAndTheReportIsPostedByRunId() {
         stub.history("SUCCESS", ALL_PASS, Map.of());
 
         ExecutorApi.run("status", "dev:42").then().statusCode(200).body("status", equalTo("SUCCEEDED"));
 
+        String search = stub.lastRequest("GET", ACTIVITIES).pathWithQuery();
+        assertTrue(search.contains("taskProviderRunId=dev%3A42"), search);
+        assertTrue(search.contains("dataProductFqn="), search);
+        assertEquals(1, stub.requests("POST", RESULTS).size());
         JsonNode post = stub.lastRequest("POST", RESULTS).json();
-        assertEquals(Fixtures.ORDERS_FQN, post.get("dataProductFqn").asText());
-        assertEquals("v1.2.0", post.get("dataProductVersionTag").asText());
-        assertEquals("deploy-dev", post.get("activityName").asText());
-        assertEquals("verify-contract", post.get("taskName").asText());
+        assertEquals("dev:42", post.get("providerRunId").asText());
+        assertFalse(post.has("dataProductFqn"));
+        assertFalse(post.has("activityName"));
+        assertFalse(post.has("taskName"));
+    }
+
+    /**
+     * Scenario (BDMD-5836): the task running under the run id belongs to another data product → never posted by run id
+     *   Given another executor, with an environment also named "dev", runs a task of another product under "dev:42"
+     *   And the task params name activity "deploy-dev" and task "verify-contract"
+     *   Then the report is posted only by name, to the orders task
+     */
+    @Test
+    void whenTheRunIdBelongsToAnotherProductThenTheReportIsPostedByNameOnly() {
+        stub.devOpsTask("urn:dpds:acme:dataproducts:invoices:1", "dev:42", "RUNNING");
+        stub.history("SUCCESS", ALL_PASS, Map.of());
+
+        ExecutorApi.run("status", "dev:42").then().statusCode(200).body("status", equalTo("SUCCEEDED"));
+
+        List<RemoteStub.Recorded> posts = stub.requests("POST", RESULTS);
+        assertEquals(1, posts.size());
+        JsonNode byName = posts.get(0).json();
+        assertFalse(byName.has("providerRunId"));
+        assertEquals(Fixtures.ORDERS_FQN, byName.get("dataProductFqn").asText());
+        assertEquals("v1.2.0", byName.get("dataProductVersionTag").asText());
+        assertEquals("deploy-dev", byName.get("activityName").asText());
+        assertEquals("verify-contract", byName.get("taskName").asText());
+    }
+
+    /** Scenario (BDMD-5836): no task of the product under the run id and no names → nothing is posted. */
+    @Test
+    void whenTheTaskHasNoNamesAndDevOpsRunsNoTaskUnderTheRunIdThenNothingIsPosted() {
+        stub.reset();
+        ExecutorApi.startWithoutNames("dev", "v1.2.0").then().statusCode(200);
+        stub.devOpsTask(Fixtures.ORDERS_FQN, "dev:42", "SUCCEEDED");
+        stub.history("SUCCESS", ALL_PASS, Map.of());
+
+        ExecutorApi.run("status", "dev:42").then().statusCode(200).body("status", equalTo("SUCCEEDED"));
+
+        assertTrue(stub.requests("POST", RESULTS).isEmpty());
+    }
+
+    /**
+     * Scenario (BDMD-5836): DevOps answers 400 to the run id (older than 2.0.1, or ambiguous) → posted again by name
+     *   Then a second post addresses the task by data product, version tag, activity and task name
+     */
+    @Test
+    void whenDevOpsRefusesTheRunIdWith400ThenTheReportIsPostedByName() {
+        stub.reply("POST", RESULTS, 400, "{\"message\":\"Data product FQN is required\"}");
+        stub.history("SUCCESS", ALL_PASS, Map.of());
+
+        ExecutorApi.run("status", "dev:42").then().statusCode(200).body("status", equalTo("SUCCEEDED"));
+
+        List<RemoteStub.Recorded> posts = stub.requests("POST", RESULTS);
+        assertEquals(2, posts.size());
+        assertEquals("dev:42", posts.get(0).json().get("providerRunId").asText());
+        assertEquals("deploy-dev", posts.get(1).json().get("activityName").asText());
     }
 
     /**
@@ -109,13 +173,15 @@ class ReadTaskStatusIT {
         ExecutorApi.run("status", "dev:42").then().statusCode(200).body("status", equalTo("FAILED"));
     }
 
-    /** Scenario: a DevOps refusal of the results does not change the verdict. */
+    /** Scenario: a DevOps failure on the results post does not change the verdict, and is not retried by name. */
     @Test
-    void whenDevOpsRefusesTheResultsThenTheVerdictIsStillAnswered() {
-        stub.reply("POST", RESULTS, 400, "{\"message\":\"task not running\"}");
+    void whenDevOpsFailsOnTheResultsThenTheVerdictIsStillAnsweredAndNoRetry() {
+        stub.reply("POST", RESULTS, 500, "{\"message\":\"database down\"}");
         stub.history("SUCCESS", ALL_PASS, Map.of());
 
         ExecutorApi.run("status", "dev:42").then().statusCode(200).body("status", equalTo("SUCCEEDED"));
+
+        assertEquals(1, stub.requests("POST", RESULTS).size());
     }
 
     /** Scenario: malformed id → 400, unknown environment → 400, unknown job → 404. */
