@@ -55,9 +55,9 @@ lifecycleInfo:
 | `dataProductVersion` | no | Version number, when it must win over the tag. |
 | `activityName`, `taskName` | no | Only for the [fallback](fallback.md), where the provisioning task runs the check. Under DevOps the report finds its task without them. |
 
-The report reaches the task's Results tab by itself: the executor posts it to the task DevOps is running under this run id. This needs DevOps 2.0.1 or later; with an older DevOps, set `activityName` and `taskName` so the report can be posted by name.
+The report reaches the task's Results tab by itself: the executor asks DevOps which task of the data product runs under this run id, and posts the report to it. This needs DevOps 2.0.1 or later; with an older DevOps, set `activityName` and `taskName` so the report can be posted by name.
 
-Environment names must be unique across all the executors registered in one DevOps. Two executors with an environment of the same name, each with its own agent, could hand out the same run id; when both run at once, DevOps cannot tell their tasks apart and refuses both reports.
+Give each environment a name that is unique across all the executors registered in one DevOps. Two executors with an environment of the same name, each with its own agent, can hand out the same run id. The executor never posts a report to another data product's task, but when both run the same data product at once, DevOps cannot tell their tasks apart and the report is not posted by run id.
 
 DevOps requires a repository in the task's executor parameters (`dataProductRepo.providerType`); the executor ignores it.
 

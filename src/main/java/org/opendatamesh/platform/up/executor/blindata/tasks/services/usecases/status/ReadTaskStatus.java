@@ -15,13 +15,15 @@ import org.opendatamesh.platform.up.executor.blindata.utils.usecases.UseCaseExce
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.util.Optional;
+
 /**
  * Reads the verification job and answers its status. When the job has ended, the verdict comes from the rule outcomes
  * (not from the agent's run status), and the report is posted to DevOps before the terminal status is answered,
- * while the task is still RUNNING there. The report goes to the task that has the run id; when DevOps knows no such
- * task (the fallback, where the provisioning task runs the check, or a DevOps older than 2.0.1), it goes to the task
- * named by the activity and task names of the task params, if they are set. A failed post never changes the verdict: the report stays in the
- * task logs.
+ * while the task is still RUNNING there. The report goes by run id to the task of this data product that DevOps runs
+ * under the run id. When there is none (the fallback, where the provisioning task runs the check) or DevOps refuses
+ * the run id (a DevOps older than 2.0.1), it goes to the task named by the activity and task names of the task
+ * params, if they are set. A failed post never changes the verdict: the report stays in the task logs.
  */
 class ReadTaskStatus implements UseCase {
 
@@ -110,20 +112,47 @@ class ReadTaskStatus implements UseCase {
             return;
         }
         try {
-            if (resultsPort.publishByRunId(runId, report)) {
-                logger.info("Report of run {} posted to DevOps by run id", runId.value());
-            } else if (hasTaskName(report)) {
+            if (ownsRunningTask(runId, report) && postedByRunId(runId, report)) {
+                return;
+            }
+            if (hasTaskName(report)) {
                 resultsPort.publishByTaskName(report);
                 logger.info("Report of run {} posted to DevOps task {} of activity {}", runId.value(),
                         report.context().taskName(), report.context().activityName());
             } else {
-                logger.info("Report of run {} not posted to DevOps: DevOps did not accept the run id as the task's "
-                        + "address (no RUNNING task has it, or more than one), and the task params name no activity "
-                        + "and task; it stays in the task logs", runId.value());
+                logger.info("Report of run {} not posted to DevOps: no task to post it to by run id, and the task "
+                        + "params name no activity and task; it stays in the task logs", runId.value());
             }
         } catch (Exception e) {
             logger.warn("Report of run {} not posted to DevOps, it stays in the task logs: {}", runId.value(), e.getMessage());
         }
+    }
+
+    /**
+     * Only a RUNNING task of this data product may get the report by run id: another executor with an environment of
+     * the same name can hand out the same run id. A failed search is not fatal: the names may still address the task.
+     */
+    private boolean ownsRunningTask(ProviderRunId runId, VerificationReport report) {
+        String fqn = report.context().dataProductFqn();
+        try {
+            if (resultsPort.hasRunningTask(runId, fqn)) {
+                return true;
+            }
+            logger.info("DevOps runs no task of {} under run id {}", fqn, runId.value());
+        } catch (Exception e) {
+            logger.warn("Cannot tell whether DevOps runs a task of {} under run id {}: {}", fqn, runId.value(), e.getMessage());
+        }
+        return false;
+    }
+
+    private boolean postedByRunId(ProviderRunId runId, VerificationReport report) {
+        Optional<String> refusal = resultsPort.publishByRunId(runId, report);
+        if (refusal.isEmpty()) {
+            logger.info("Report of run {} posted to DevOps by run id", runId.value());
+            return true;
+        }
+        logger.warn("DevOps did not accept run id {} as the task's address: {}", runId.value(), refusal.get());
+        return false;
     }
 
     private static boolean hasTaskName(VerificationReport report) {

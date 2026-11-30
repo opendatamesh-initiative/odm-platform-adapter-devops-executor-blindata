@@ -16,13 +16,18 @@ import org.opendatamesh.platform.up.executor.blindata.tasks.model.VerificationRe
 import org.opendatamesh.platform.up.executor.blindata.utils.client.RestUtils;
 import org.opendatamesh.platform.up.executor.blindata.utils.client.RestUtilsFactory;
 
+import java.net.URLEncoder;
 import java.net.http.HttpClient;
+import java.nio.charset.StandardCharsets;
 import java.time.Instant;
+import java.util.Optional;
 
 @ApplicationScoped
 public class DevOpsClientImpl implements DevOpsClient {
 
-    private static final String TASK_RESULTS = "/api/v2/pp/devops/activities/tasks/results";
+    private static final String ACTIVITIES = "/api/v2/pp/devops/activities";
+    private static final String TASK_RESULTS = ACTIVITIES + "/tasks/results";
+    private static final String RUNNING = "RUNNING";
     private static final int MAX_ERROR_CHARS = 300;
     private static final int BAD_REQUEST = 400;
     private static final int NOT_FOUND = 404;
@@ -51,15 +56,46 @@ public class DevOpsClientImpl implements DevOpsClient {
     }
 
     @Override
-    public boolean postResultsByRunId(String providerRunId, VerificationReport report) {
+    public boolean hasRunningTask(String providerRunId, String dataProductFqn) {
+        String url = baseUrl + ACTIVITIES + "?dataProductFqn=" + encode(dataProductFqn)
+                + "&taskProviderRunId=" + encode(providerRunId);
+        JsonNode page;
+        try {
+            page = rest.genericGet(url, null, null, JsonNode.class);
+        } catch (ClientException e) {
+            throw new BadGatewayException("ODM DevOps failed to search the activities of " + dataProductFqn
+                    + " for run " + providerRunId + ClientFailures.describe(e, MAX_ERROR_CHARS), e);
+        } catch (ClientResourceMappingException e) {
+            throw new BadGatewayException("ODM DevOps returned an unreadable response to the activity search", e);
+        }
+        return page != null && hasRunningTask(page.path("content"), providerRunId, dataProductFqn);
+    }
+
+    /** Checks the data product too: a DevOps that ignores a search filter must not widen the match. */
+    private static boolean hasRunningTask(JsonNode activities, String providerRunId, String dataProductFqn) {
+        for (JsonNode activity : activities) {
+            if (dataProductFqn.equals(activity.path("dataProductFqn").asText(null))) {
+                for (JsonNode task : activity.path("tasks")) {
+                    if (providerRunId.equals(task.path("providerRunId").asText(null))
+                            && RUNNING.equals(task.path("status").asText(null))) {
+                        return true;
+                    }
+                }
+            }
+        }
+        return false;
+    }
+
+    @Override
+    public Optional<String> postResultsByRunId(String providerRunId, VerificationReport report) {
         ObjectNode command = objectMapper.createObjectNode();
         command.put("providerRunId", providerRunId);
         try {
             post(command, report);
-            return true;
+            return Optional.empty();
         } catch (ClientException e) {
             if (e.getCode() == NOT_FOUND || e.getCode() == BAD_REQUEST) {
-                return false;
+                return Optional.of(refusal(e));
             }
             throw new BadGatewayException("ODM DevOps refused the results of run " + providerRunId
                     + ClientFailures.describe(e, MAX_ERROR_CHARS), e);
@@ -100,6 +136,15 @@ public class DevOpsClientImpl implements DevOpsClient {
         }
     }
 
+
+    /** {@code HTTP 404: <body>}: the leading separator of {@link ClientFailures#describe} dropped. */
+    private static String refusal(ClientException e) {
+        return ClientFailures.describe(e, MAX_ERROR_CHARS).replaceFirst("^: ", "");
+    }
+
+    private static String encode(String value) {
+        return URLEncoder.encode(value == null ? "" : value, StandardCharsets.UTF_8);
+    }
 
     private static String trimTrailingSlash(String url) {
         return url.endsWith("/") ? url.substring(0, url.length() - 1) : url;

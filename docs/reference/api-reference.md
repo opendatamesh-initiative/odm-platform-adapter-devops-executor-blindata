@@ -25,7 +25,7 @@ The executor implements the DevOps v2 executor API. All calls are `POST` with a 
 
 ## status
 
-`status` is `RUNNING`, `SUCCEEDED`, `FAILED` or `CANCELED` (see [Concepts](concepts.md#how-the-verdict-is-decided)). On the first call that sees the job ended, the report is posted to the results of the task DevOps is running under this run id, before the answer. If DevOps has no such task and the task params name an activity and a task, the report goes to that task instead.
+`status` is `RUNNING`, `SUCCEEDED`, `FAILED` or `CANCELED` (see [Concepts](concepts.md#how-the-verdict-is-decided)). On the first call that sees the job ended, the report is posted to the results of the task of the data product that DevOps is running under this run id, before the answer. If DevOps has no such task, or refuses the run id, and the task params name an activity and a task, the report goes to that task instead.
 
 ## logs
 

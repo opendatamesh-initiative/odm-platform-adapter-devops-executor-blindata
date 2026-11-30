@@ -21,7 +21,8 @@ import java.util.concurrent.CopyOnWriteArrayList;
  *
  * <p>Every request is recorded with its headers. Replies are scripted by method and path (query included when the
  * script has one); an unscripted request gets 404. {@link #reset()} installs the defaults: the orders data product with
- * versions v1.2.0 and v1.3.0, job 42 started by the runner, a token endpoint and a DevOps results endpoint.
+ * versions v1.2.0 and v1.3.0, job 42 started by the runner, a token endpoint, a DevOps results endpoint and a DevOps
+ * activity of the orders data product whose task runs under run id {@code dev:42}.
  */
 public final class RemoteStub implements AutoCloseable {
 
@@ -73,8 +74,17 @@ public final class RemoteStub implements AutoCloseable {
         reply("POST", "/oauth2/token", 200,
                 Fixtures.JSON.createObjectNode().put("access_token", TOKEN).put("expires_in", 3600).toString());
         reply("POST", "/api/v2/pp/devops/activities/tasks/results", 200, "{}");
+        devOpsTask(Fixtures.ORDERS_FQN, "dev:" + SEQUENCE_ID, "RUNNING");
         reply("GET", "/agent-api/v1/jobs/history/" + SEQUENCE_ID + "/logs", 200,
                 Fixtures.JSON.createObjectNode().put("sequenceId", SEQUENCE_ID).put("logContent", "agent: launching job\ragent: 5 checks executed").toString());
+    }
+
+    /** Scripts the DevOps activity search: one activity of this data product, with one task under this run id. */
+    public void devOpsTask(String dataProductFqn, String providerRunId, String status) {
+        ObjectNode activity = Fixtures.JSON.createObjectNode().put("uuid", "act-1").put("dataProductFqn", dataProductFqn);
+        activity.putArray("tasks").addObject().put("name", "verify-contract").put("providerRunId", providerRunId)
+                .put("status", status);
+        reply("GET", "/api/v2/pp/devops/activities", 200, page(activity));
     }
 
     public void reply(String method, String pathWithQuery, int status, String body) {

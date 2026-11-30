@@ -17,7 +17,8 @@ Where to look when a task fails:
 | Every rule is `ERROR` with a connection error | The connection name does not resolve in the agent for this tenant. Check `x-blindataConnectionName` and `connection-name-template`. |
 | A rule is `FAILED` on a column with NULL values | `invalidValues` counts NULL as invalid; write a `sql` rule if NULL is allowed. |
 | The task succeeded but its Results tab is empty | The DevOps service is not active in the executor; or DevOps is older than 2.0.1 and the task has no `activityName` / `taskName`; or, in the fallback, `ACTIVITY_NAME` / `TASK_NAME` are missing or wrong. The executor log says why; the report is in the task logs. |
-| The executor log says `DevOps did not accept the run id`, although DevOps is 2.0.1 or later | Two executors use the same environment name with different agents, so two running tasks share the run id. Give each environment a unique name. |
+| The executor log says `Cannot tell whether DevOps runs a task` with HTTP 404 | The DevOps address in the executor configuration is wrong. |
+| The executor log says `DevOps did not accept run id ... HTTP 400: ... more than one RUNNING task` | Two executors use the same environment name with different agents, so two running tasks share the run id. Give each environment a unique name. |
 | The DevOps activity stays `PENDING` | DevOps approves executions through the Notification service; start it and make sure DevOps is subscribed. |
 | DevOps refuses the activity: `repository provider type is required` | DevOps requires `dataProductRepo.providerType` on every task; the executor ignores it. |
 | Start fails with 400 `The descriptor of ... cannot be parsed` | The descriptor stored in the Registry is not a valid data product descriptor. Check the version's content. |

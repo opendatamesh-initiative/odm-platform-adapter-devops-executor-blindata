@@ -4,6 +4,8 @@ import org.opendatamesh.platform.up.executor.blindata.clients.devops.DevOpsClien
 import org.opendatamesh.platform.up.executor.blindata.tasks.model.ProviderRunId;
 import org.opendatamesh.platform.up.executor.blindata.tasks.model.VerificationReport;
 
+import java.util.Optional;
+
 class ReadTaskStatusResultsOutboundPortImpl implements ReadTaskStatusResultsOutboundPort {
 
     private final DevOpsClient devOps;
@@ -18,7 +20,12 @@ class ReadTaskStatusResultsOutboundPortImpl implements ReadTaskStatusResultsOutb
     }
 
     @Override
-    public boolean publishByRunId(ProviderRunId runId, VerificationReport report) {
+    public boolean hasRunningTask(ProviderRunId runId, String dataProductFqn) {
+        return devOps.hasRunningTask(runId.value(), dataProductFqn);
+    }
+
+    @Override
+    public Optional<String> publishByRunId(ProviderRunId runId, VerificationReport report) {
         return devOps.postResultsByRunId(runId.value(), report);
     }
 
