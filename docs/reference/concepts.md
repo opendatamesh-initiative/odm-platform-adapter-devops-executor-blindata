@@ -92,7 +92,7 @@ Structural checks are always blocking. With no executable rule the run succeeds,
 
 The deploy-time check never writes to Blindata (`dryRun: true`). Its record is the ODM task:
 
-- **Results**: a JSON report posted to `POST /api/v2/pp/devops/activities/tasks/results` while the task is still running, when the DevOps service is configured and the task declares `activityName` and `taskName`. The DevOps UI shows it in the task's Results tab; later tasks and policies can read it.
+- **Results**: a JSON report posted to `POST /api/v2/pp/devops/activities/tasks/results` while the task is still running, when the DevOps service is configured. It goes to the task DevOps is running under the run id; when there is none (the [fallback](fallback.md)), to the task named by `activityName` and `taskName`, if set. The DevOps UI shows it in the task's Results tab; later tasks and policies can read it.
 - **Logs**: the same report as a table, always, rebuilt from the agent job history on every call.
 
 If the results post fails, the verdict does not change and the report stays in the logs.

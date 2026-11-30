@@ -18,7 +18,9 @@ import org.slf4j.LoggerFactory;
 /**
  * Reads the verification job and answers its status. When the job has ended, the verdict comes from the rule outcomes
  * (not from the agent's run status), and the report is posted to DevOps before the terminal status is answered,
- * while DevOps still accepts results for the task. A failed post never changes the verdict: the report stays in the
+ * while the task is still RUNNING there. The report goes to the task that has the run id; when DevOps knows no such
+ * task (the fallback, where the provisioning task runs the check, or a DevOps older than 2.0.1), it goes to the task
+ * named by the activity and task names of the task params, if they are set. A failed post never changes the verdict: the report stays in the
  * task logs.
  */
 class ReadTaskStatus implements UseCase {
@@ -49,7 +51,7 @@ class ReadTaskStatus implements UseCase {
             VerificationReport report = ContractVerdict.evaluate(run);
             if (report.verdict().isTerminal()) {
                 logVerdict(runId, report);
-                publishReport(report);
+                publishReport(runId, report);
             } else {
                 logger.debug("Run {} still running (agent status {})", runId.value(), run.rawStatus());
             }
@@ -103,20 +105,28 @@ class ReadTaskStatus implements UseCase {
         return run;
     }
 
-    private void publishReport(VerificationReport report) {
+    private void publishReport(ProviderRunId runId, VerificationReport report) {
         if (!resultsPort.canPublish()) {
             return;
         }
-        if (report.context().activityName() == null || report.context().taskName() == null) {
-            logger.info("Report of job {} not posted to DevOps: activityName and taskName are not set; it stays in the task logs",
-                    report.sequenceId());
-            return;
-        }
         try {
-            resultsPort.publish(report);
-            logger.info("Report of job {} posted to DevOps", report.sequenceId());
+            if (resultsPort.publishByRunId(runId, report)) {
+                logger.info("Report of run {} posted to DevOps by run id", runId.value());
+            } else if (hasTaskName(report)) {
+                resultsPort.publishByTaskName(report);
+                logger.info("Report of run {} posted to DevOps task {} of activity {}", runId.value(),
+                        report.context().taskName(), report.context().activityName());
+            } else {
+                logger.info("Report of run {} not posted to DevOps: DevOps did not accept the run id as the task's "
+                        + "address (no RUNNING task has it, or more than one), and the task params name no activity "
+                        + "and task; it stays in the task logs", runId.value());
+            }
         } catch (Exception e) {
-            logger.warn("Report of job {} not posted to DevOps, it stays in the task logs: {}", report.sequenceId(), e.getMessage());
+            logger.warn("Report of run {} not posted to DevOps, it stays in the task logs: {}", runId.value(), e.getMessage());
         }
+    }
+
+    private static boolean hasTaskName(VerificationReport report) {
+        return report.context().activityName() != null && report.context().taskName() != null;
     }
 }

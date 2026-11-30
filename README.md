@@ -72,8 +72,6 @@ lifecycleInfo:
         params:
           dataProductFqn: urn:dpds:acme:dataproducts:orders:1
           environment: dev
-          activityName: deploy-dev
-          taskName: verify-contract
 ```
 
 ## In depth
